@@ -2,7 +2,7 @@
 # Consumed by scripts/vendor.sh and the vendorability CT test (SPEC.md §2a V7).
 # Tokens are applied with a global sed, in order. Never list a token that is
 # a prefix of another listed token (it would be prefixed twice): e.g.
-# `sigstore_json` already covers `sigstore_json_otp`.
+# `sigstore_http` already covers `sigstore_http_httpc`.
 [files]
 sigstore.hrl
 sigstore.erl
@@ -17,7 +17,6 @@ sigstore_bundle.erl
 sigstore_checkpoint.erl
 sigstore_jcs.erl
 sigstore_json.erl
-sigstore_json_otp.erl
 sigstore_keys.erl
 sigstore_merkle.erl
 sigstore_policy.erl

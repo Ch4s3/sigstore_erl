@@ -1,50 +1,51 @@
-%% @doc JSON decoding behaviour and dispatch (SPEC.md §8.5).
+%% @doc JSON decoding through a configurable module (SPEC.md §8.5).
 %%
-%% Only decoding is pluggable. All JSON *output* is produced by
-%% `sigstore_jcs' (deterministic, RFC 8785 sorted keys), which is valid JSON
-%% and needs no external codec. Decoding dispatches through the config map:
+%% Callers choose the decoder with `#{json_module => Module}' in the config
+%% map; the default is OTP's own `json' (OTP 27+). `Module' must provide
+%% `decode/1' with OTP `json' semantics: objects as maps with binary keys,
+%% arrays as lists, strings as binaries, `true | false | null' atoms, and an
+%% exception on invalid input. On OTP 25/26, where `json' does not exist,
+%% the host passes a compatible module (hex_core polyfills one).
 %%
-%% ```
-%% #{json_adapter => {Module, AdapterConfig}}
-%% '''
-%%
-%% The default adapter `sigstore_json_otp' uses OTP 27's `json' module when
-%% it is loaded and returns `{error, {json, unavailable}}' otherwise, in the
-%% same spirit as `mix hex.search'. Hosts on OTP 25/26 can plug any codec by
-%% implementing this behaviour, e.g. an Elixir host wrapping Jason:
-%%
-%% ```
-%% defmodule MyApp.SigstoreJason do
-%%   @behaviour :sigstore_json
-%%   def decode(bin, _cfg), do: Jason.decode(bin)
-%% end
-%% '''
-%%
-%% Decoded values must use: maps with binary keys, lists, binaries for
-%% strings, integers, floats, `true | false | null'.
+%% Only decoding goes through `Module'. Every byte of JSON this library
+%% emits is produced by `sigstore_jcs' (RFC 8785), which needs no codec.
 -module(sigstore_json).
 
--export([decode/2, default_adapter/0, strip_nulls/1]).
+-export([decode/2, default_module/0, strip_nulls/1]).
 
--export_type([value/0, adapter/0]).
+-export_type([value/0]).
 
 -type value() ::
     #{binary() => value()} | [value()] | binary() | integer() | float() | boolean() | null.
--type adapter() :: {module(), AdapterConfig :: map()}.
 
--callback decode(binary(), AdapterConfig :: map()) -> {ok, value()} | {error, term()}.
+-define(DEFAULT, json).
 
-%% @doc Decode `Bin' using the adapter in `Config' (or the default one).
+-spec default_module() -> module().
+default_module() -> ?DEFAULT.
+
+%% @doc Decode `Bin' with the configured module. The module is called
+%% dynamically, so this compiles and passes xref/dialyzer on OTP 25/26.
 -spec decode(map(), binary()) -> {ok, value()} | {error, {json, term()}}.
 decode(Config, Bin) when is_map(Config), is_binary(Bin) ->
-    {Mod, AdapterCfg} = maps:get(json_adapter, Config, default_adapter()),
-    try Mod:decode(Bin, AdapterCfg) of
-        {ok, V} -> {ok, strip_nulls(V)};
-        {error, Reason} -> {error, {json, Reason}};
-        Other -> {error, {json, {bad_adapter_return, Mod, Other}}}
-    catch
-        Class:Reason -> {error, {json, {adapter_crashed, Mod, Class, Reason}}}
+    Mod = maps:get(json_module, Config, ?DEFAULT),
+    case available(Mod) of
+        false ->
+            {error, {json, {unavailable, Mod}}};
+        true ->
+            try Mod:decode(Bin) of
+                V -> {ok, strip_nulls(V)}
+            catch
+                error:Reason -> {error, {json, {invalid, Reason}}}
+            end
     end.
+
+available(Mod) when is_atom(Mod) ->
+    case code:ensure_loaded(Mod) of
+        {module, Mod} -> erlang:function_exported(Mod, decode, 1);
+        _ -> false
+    end;
+available(_) ->
+    false.
 
 %% @doc Proto3 JSON: `null' means "field not set". Remove null-valued object
 %% members recursively so parsers only ever see present or absent fields.
@@ -55,6 +56,3 @@ strip_nulls(V) -> V.
 
 strip_member(_K, null, Acc) -> Acc;
 strip_member(K, V, Acc) -> Acc#{K => strip_nulls(V)}.
-
--spec default_adapter() -> adapter().
-default_adapter() -> {sigstore_json_otp, #{}}.

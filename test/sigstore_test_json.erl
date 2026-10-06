@@ -1,16 +1,24 @@
-%% Test-only JSON decoder implementing the `sigstore_json' behaviour, so the
-%% OTP 25/26 CI jobs (no `json' module) can run every suite. Not shipped.
+%% Test-only JSON module with OTP `json' decode/1 semantics, standing in
+%% for the polyfill hex_core supplies, so the OTP 25/26 CI jobs (no `json'
+%% module) can run every suite. Not shipped.
 -module(sigstore_test_json).
 
--behaviour(sigstore_json).
-
--export([decode/2, config/0]).
+-export([decode/1, decode/2, config/0]).
 
 %% Config for tests: OTP `json' when present, this module otherwise.
 config() ->
-    case sigstore_json_otp:available() of
+    case
+        erlang:function_exported(json, decode, 1) orelse code:ensure_loaded(json) =:= {module, json}
+    of
         true -> sigstore:default_config();
-        false -> (sigstore:default_config())#{json_adapter => {?MODULE, #{}}}
+        false -> (sigstore:default_config())#{json_module => ?MODULE}
+    end.
+
+%% OTP json semantics: the value, or an exception on invalid input.
+decode(Bin) ->
+    case decode(Bin, #{}) of
+        {ok, V} -> V;
+        {error, R} -> error({invalid_json, R})
     end.
 
 decode(Bin, _Cfg) ->

@@ -79,12 +79,12 @@ Verified against OTP 29.1 on 2026-09-24 (`probe.erl` in scratch):
 | X.509 decode/encode | `public_key:pkix_decode_cert/2` (`otp` and `plain`), `public_key:pkix_encode/3`, `'OTP-PKIX'` | need re-encoding of TBSCertificate minus one extension for SCT |
 | CSR encode | `'PKCS-10'` ASN.1 module ships compiled | `CertificationRequest` |
 | CMS SignedData (RFC 3161 response wrapper) | `'CryptographicMessageSyntax-2009'` ships compiled | `TSTInfo` does **not** ship → hand-written DER walker (`sigstore_der`), no build-time asn1ct (§2a V3) |
-| JSON | `json` on OTP 27+, pluggable below (§8.5) | decode via adapter; ALL output via own `sigstore_jcs` serializer |
+| JSON | `json` on OTP 27+; host-supplied module below (§8.5) | decode via `json_module`; ALL output via own `sigstore_jcs` serializer |
 | HTTPS | `httpc` + `ssl` with `public_key:cacerts_get()` | must set `verify_peer`, `cacerts`, SNI, `customize_hostname_check` explicitly; httpc defaults are insecure |
 | Path validation at arbitrary time | **not available**: `pkix_path_validation/3` uses `calendar:universal_time()` (pubkey_cert.erl:181) | we implement chain building + validation at time T ourselves (§6.4). Same choice sigstore-python made. |
 | base64 | `base64:encode/decode` | standard padded; also need url-safe for JWT |
 
-**OTP floor: 25**, dictated by hex's CI matrix (§2a V1). JSON decode is an adapter (§8.5).
+**OTP floor: 25**, dictated by hex's CI matrix (§2a V1), given a JSON module (§8.5).
 
 ## 2a. Vendoring into hex_core (hard constraints)
 
@@ -94,10 +94,9 @@ and a fixed list of module-name tokens is rewritten with `sed`. rebar3 does
 the same with `r3_`. Generated code (hex_core's gpb protobuf modules) is
 **checked in as source**. Therefore:
 
-- V1. **OTP floor is 25** (hex CI matrix: 25.3 → 29.0). JSON decoding is
-  pluggable (§8.5): the default adapter uses OTP 27's `json` when loaded and
-  fails cleanly otherwise, following the `mix hex.search` precedent; hosts on
-  25/26 plug in their own codec. No codec is shipped. Also avoid: `binary:decode_hex` shape changes, `maps:groups_from_list`
+- V1. **OTP floor is 25** (hex CI matrix: 25.3 → 29.0). JSON decoding uses
+  a caller-supplied module, default OTP 27's `json` (§8.5); hex_core
+  polyfills it on 25/26. No codec is shipped. Also avoid: `binary:decode_hex` shape changes, `maps:groups_from_list`
   (25 ok), `public_key:cacerts_get/0` (25 ok), `crypto:hash/2` ed25519 (ok).
 - V2. **Flat `src/`** holding every vendorable `.erl` and `.hrl`
   (`-include("sigstore.hrl")`, never `-include_lib("sigstore_erl/…")`).
@@ -157,8 +156,7 @@ sigstore_erl/
     sigstore_dsse.erl       # DSSE PAE, envelope model
     sigstore_intoto.erl     # in-toto Statement v1 parse + subject match (minimal)
     sigstore_jcs.erl        # RFC 8785 canonical JSON (restricted, §8.3)
-    sigstore_json.erl       # decode behaviour + dispatch via #{json_adapter => {Mod, Cfg}}
-    sigstore_json_otp.erl   # default adapter: OTP 27+ `json` if loaded, else clean error
+    sigstore_json.erl       # decode via #{json_module => Mod}, default OTP `json`
     sigstore_der.erl        # minimal DER TLV walker (TSTInfo, SCT list, misc)
     sigstore_trust_embedded.erl # GENERATED, checked in: prod+staging trusted_root/signing_config
     sigstore_http.erl       # behaviour (request/5) + dispatch via config map
@@ -553,30 +551,24 @@ Floats ⇒ `{error, {jcs, float_unsupported}}`. Used for SET payload and for
 optional byte-exact leaf recomputation; structural comparison (§6.5.5) does
 not need it.
 
-### 8.5 JSON (`sigstore_json` behaviour, `sigstore_json_otp` adapter)
+### 8.5 JSON (`json_module` config, default OTP `json`)
 
-hex_core has no JSON codec at all (its wire formats are ETF and protobuf);
-the only JSON in hex, `mix hex.search`, uses OTP 27's `json` when loaded and
-otherwise tells the user to upgrade. We do the same, one step more general:
+Decided with hex (maennchen, Slack 2026-10-06): hex_core will polyfill
+JSON itself, and this library takes the module as a parameter:
 
-- **Decode** goes through `sigstore_json:decode(Config, Bin)`, dispatching on
-  `#{json_adapter => {Mod, Cfg}}` (same shape as `http_adapter`). The
-  behaviour has a single callback `decode(Bin, Cfg) -> {ok, Value} | {error, R}`.
-  Default `sigstore_json_otp`: `json:decode/1` if `code:ensure_loaded(json)`
-  succeeds, else `{error, {json, {unavailable, _}}}`. An Elixir host on OTP 26
-  supplies a three-line Jason wrapper; rebar3 could wrap its vendored codec.
-- **Encode is never pluggable.** Every byte of JSON we emit (bundles, Rekor
-  and Fulcio request bodies, SET payloads) is produced by `sigstore_jcs`, our
-  RFC 8785 serializer, which is deterministic, sorted-key, valid JSON. Sorted
-  keys are harmless to every consumer and mandatory for the SET, so one
-  serializer covers both. Floats are rejected (Sigstore never emits any).
-- Value model: maps with binary keys, lists, binaries, integers, floats,
-  `true | false | null`. Adapters must conform; the dispatcher wraps crashes
-  and bad returns into `{error, {json, _}}`.
-
-Consequence: on OTP 25/26 without a configured adapter, verify and sign
-return `{error, {json, {unavailable, _}}}` rather than being unavailable at
-compile time, so hex_core can still vendor and compile the code everywhere.
+- `#{json_module => Mod}` in the config map, default `json`. `Mod` must
+  provide `decode/1` with OTP `json` semantics: maps with binary keys,
+  lists, binaries, numbers, `true | false | null`, and an exception on
+  invalid input. Exceptions become `{error, {json, {invalid, Reason}}}`.
+- Compatibility: OTP 27+ out of the box; OTP 25/26 when the host supplies
+  a compatible module. Without one, decoding returns
+  `{error, {json, {unavailable, Mod}}}` instead of failing to compile or
+  load, so hex_core can vendor the code on every OTP it supports.
+- The module is called dynamically, so xref and dialyzer stay clean on
+  OTP 25/26 where `json` does not exist.
+- **Encoding never uses the module.** Every byte of JSON we emit (bundles,
+  Fulcio/Rekor request bodies, SET payloads) comes from `sigstore_jcs`
+  (RFC 8785), so a polyfill only needs `decode/1`.
 
 ### 8.4 JWT (`sigstore_oidc`)
 
@@ -699,9 +691,9 @@ Decided:
 - D4. Structural (not byte-exact) body cross-check by default; JCS available for byte-exact.
 - D5. Follow the conformance suite where it is stricter than the client spec (root cert in chain ⇒ reject).
 - D6. `tlogEntries` must have exactly one entry in Layer 0.
-- D8. Vendoring constraints V1–V8 (§2a) are binding; OTP floor 25; config-map + `http_adapter`/`json_adapter` behaviours mirroring hex_core.
+- D8. Vendoring constraints V1–V8 (§2a) are binding; OTP floor 25; config-map + `http_adapter` behaviour and `json_module` mirroring hex_core.
 - D10. No `intoto 0.0.2` (deprecated Rekor v1) support: rejected at the tlog step; `intoto-with-custom-trust-root` is a permanent xfail (resolves Q7; matches sigstore-python).
-- D9. JSON decode is pluggable with OTP 27 `json` as default (§8.5); no codec shipped; all encoding via own `sigstore_jcs`.
+- D9 (revised 2026-10-06, per hex). JSON decode uses `#{json_module => Mod}`, default OTP `json`; hex_core polyfills it on OTP 25/26; no codec shipped; all encoding via own `sigstore_jcs` (§8.5). Supersedes the earlier `json_adapter` behaviour.
 - D7. SCT precert TBS is rebuilt via OTP `plain` record round-trip; proven byte-faithful on real Fulcio certs (§6.3). No DER-splice fallback needed.
 
 Open:

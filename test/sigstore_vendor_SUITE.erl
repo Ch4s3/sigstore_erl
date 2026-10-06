@@ -30,15 +30,13 @@ double_vendor_compiles_and_runs(Config) ->
         Beams
     ),
     %% Load the vendored copy next to the original and actually run it,
-    %% which exercises dynamic dispatch through the default JSON adapter.
+    %% which exercises dynamic dispatch through the configured JSON module.
     [{module, M} = code:load_binary(M, atom_to_list(M) ++ ".beam", B) || {M, B} <- Beams],
     Fixture = sigstore_test_util:read_vector("bundle-verify/happy-path-v0.3/bundle.sigstore.json"),
-    VCfg0 = b_a_sigstore:default_config(),
-    VCfg =
-        case b_a_sigstore_json_otp:available() of
-            true -> VCfg0;
-            false -> VCfg0#{json_adapter => {sigstore_test_json, #{}}}
-        end,
+    %% The host's JSON module is not prefixed: it belongs to the host.
+    VCfg = (b_a_sigstore:default_config())#{
+        json_module => maps:get(json_module, sigstore_test_json:config())
+    },
     ?assertMatch({ok, #{version := v0_3}}, b_a_sigstore_bundle:from_json(VCfg, Fixture)),
     ?assertMatch({ok, #{tlogs := [_ | _]}}, b_a_sigstore:trusted_root(#{config => VCfg})).
 

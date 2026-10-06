@@ -7,7 +7,7 @@
 %%
 %% This module adds what every adapter would otherwise repeat: a User-Agent
 %% (unless the caller set one), JSON encoding (RFC 8785 via `sigstore_jcs')
-%% and decoding (via the configured `json_adapter'), and retries under an
+%% and decoding (via the configured `json_module'), and retries under an
 %% explicit per-call policy.
 -module(sigstore_http).
 

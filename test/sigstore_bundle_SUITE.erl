@@ -12,9 +12,9 @@
     rejects_unknown_media_type/1,
     rejects_malformed_json/1,
     rejects_conflicting_content/1,
-    custom_json_adapter/1,
-    adapter_errors_are_wrapped/1,
-    decode/2
+    custom_json_module/1,
+    json_module_errors/1,
+    decode/1
 ]).
 
 all() ->
@@ -27,8 +27,8 @@ all() ->
         rejects_unknown_media_type,
         rejects_malformed_json,
         rejects_conflicting_content,
-        custom_json_adapter,
-        adapter_errors_are_wrapped
+        custom_json_module,
+        json_module_errors
     ].
 
 parse(Fixture) ->
@@ -108,27 +108,36 @@ rejects_conflicting_content(_) ->
     None = maps:remove(<<"messageSignature">>, M),
     ?assertEqual({error, {bundle, missing_content}}, sigstore_bundle:from_map(None)).
 
-%% This suite doubles as a sigstore_json adapter: canned decode.
-decode(<<"canned">>, #{value := V}) -> {ok, V};
-decode(<<"crash">>, _) -> error(boom);
-decode(_, _) -> {error, nope}.
+%% This suite doubles as a JSON module with OTP `json' decode/1 semantics,
+%% as a host's polyfill would be: canned value, or an exception.
+decode(<<"canned">>) -> persistent_term:get({?MODULE, canned});
+decode(<<"crash">>) -> error(boom);
+decode(_) -> error(invalid).
 
-custom_json_adapter(_) ->
+custom_json_module(_) ->
     {ok, B} = parse("happy-path-v0.3"),
-    Cfg = #{json_adapter => {?MODULE, #{value => sigstore_bundle:to_map(B)}}},
+    persistent_term:put({?MODULE, canned}, sigstore_bundle:to_map(B)),
+    Cfg = #{json_module => ?MODULE},
     ?assertEqual({ok, B}, sigstore_bundle:from_json(Cfg, <<"canned">>)),
     ?assertEqual(
-        {error, {bundle, {malformed_json, {json, nope}}}},
+        {error, {bundle, {malformed_json, {json, {invalid, invalid}}}}},
         sigstore_bundle:from_json(Cfg, <<"other">>)
-    ).
-
-adapter_errors_are_wrapped(_) ->
-    Cfg = #{json_adapter => {?MODULE, #{}}},
-    ?assertMatch(
-        {error, {json, {adapter_crashed, ?MODULE, error, boom}}},
-        sigstore_json:decode(Cfg, <<"crash">>)
     ),
-    ?assertMatch(
-        {error, {json, {adapter_crashed, no_such_module, _, _}}},
-        sigstore_json:decode(#{json_adapter => {no_such_module, #{}}}, <<"{}">>)
+    persistent_term:erase({?MODULE, canned}).
+
+json_module_errors(_) ->
+    ?assertEqual(
+        {error, {json, {invalid, boom}}},
+        sigstore_json:decode(#{json_module => ?MODULE}, <<"crash">>)
+    ),
+    %% A missing module is a clean error, not a crash: what OTP 25/26 hit
+    %% when no polyfill is configured.
+    ?assertEqual(
+        {error, {json, {unavailable, no_such_module}}},
+        sigstore_json:decode(#{json_module => no_such_module}, <<"{}">>)
+    ),
+    %% A loaded module without decode/1 is also unavailable.
+    ?assertEqual(
+        {error, {json, {unavailable, lists}}},
+        sigstore_json:decode(#{json_module => lists}, <<"{}">>)
     ).

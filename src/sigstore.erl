@@ -10,7 +10,8 @@
 
 %% Config map threaded through every function, like `hex_core:config()'.
 -type config() :: #{
-    json_adapter => sigstore_json:adapter(),
+    %% Module with OTP `json' decode/1 semantics; default `json' (OTP 27+).
+    json_module => module(),
     http_adapter => {module(), map()},
     %% Extra attempts for retryable failures (see sigstore_http:retry()).
     http_retries => non_neg_integer()
@@ -59,7 +60,7 @@
 -spec default_config() -> config().
 default_config() ->
     #{
-        json_adapter => sigstore_json:default_adapter(),
+        json_module => sigstore_json:default_module(),
         http_adapter => sigstore_http:default_adapter()
     }.
 

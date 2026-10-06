@@ -153,15 +153,17 @@ strip_nulls(_) ->
         sigstore_json:strip_nulls(#{<<"a">> => [#{<<"b">> => null}], <<"c">> => 1, <<"d">> => null})
     ).
 
-%% The OTP 25/26 test adapter must agree with OTP json where both exist.
+%% The OTP 25/26 test JSON module must agree with OTP json where both exist.
 test_json_matches_otp(_) ->
     Doc = <<"{\"a\":[1,-2.5e1,true,false,null,\"x\\u00e9\\ud83d\\ude00\\n\"],\"b\":{}}">>,
     {ok, Mine} = sigstore_test_json:decode(Doc, #{}),
     _ =
-        case sigstore_json_otp:available() of
-            true -> ?assertEqual(sigstore_json_otp:decode(Doc, #{}), {ok, Mine});
-            false -> ok
+        case code:ensure_loaded(json) of
+            {module, json} -> ?assertEqual(sigstore_json:decode(#{}, Doc), {ok, Mine});
+            _ -> ok
         end,
+    ?assertEqual(Mine, sigstore_test_json:decode(Doc)),
+    ?assertError(_, sigstore_test_json:decode(<<"[">>)),
     ?assertMatch({error, _}, sigstore_test_json:decode(<<"{\"a\":1} x">>, #{})).
 
 keys(_) ->
